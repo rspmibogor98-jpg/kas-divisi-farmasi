@@ -230,6 +230,7 @@
       label.f-label:first-of-type { margin-top: 1rem; }
       .f-input { margin-top: 0.3rem; width: 100%; }
       .form-error { margin-top: 0.75rem; font-size: 0.875rem; font-weight: 500; color: var(--danger); }
+      .form-saved { margin-top: 0.75rem; font-size: 0.875rem; font-weight: 600; color: var(--accent-strong); }
       .btn-row { display: flex; gap: 0.5rem; margin-top: 1.25rem; }
       .btn-ghost {
         border: 1px solid var(--border); background: var(--surface); color: var(--text);
@@ -2423,25 +2424,27 @@
       }
 
       /* ---------------- Formulir transaksi lain ---------------- */
+      var lastTxInput = null; /* jenis/tanggal/kategori transaksi terakhir yang ditambahkan pada sesi ini */
       function openTxForm(id) {
         var t = null;
         if (id) { for (var i = 0; i < db.transactions.length; i++) if (db.transactions[i].id === id) t = db.transactions[i]; }
         if (id && !t) return;
-        var kind = t ? t.kind : "out";
+        var kind = t ? t.kind : (lastTxInput ? lastTxInput.kind : "out");
         var body =
           '<form id="tx-form">' +
           '<div class="kind-grid" role="group" aria-label="Jenis transaksi">' +
           '<button type="button" class="kind-btn" id="f-kind-in" aria-pressed="false">Pemasukan</button>' +
           '<button type="button" class="kind-btn" id="f-kind-out" aria-pressed="false">Pengeluaran</button></div>' +
           '<label class="f-label" for="f-date">Tanggal</label>' +
-          '<input id="f-date" class="f-input" type="date" required value="' + (t ? esc(t.date) : todayStr()) + '" />' +
+          '<input id="f-date" class="f-input" type="date" required value="' + (t ? esc(t.date) : (lastTxInput ? esc(lastTxInput.date) : todayStr())) + '" />' +
           '<label class="f-label" for="f-desc">Keterangan</label>' +
           '<input id="f-desc" class="f-input" type="text" required value="' + (t ? esc(t.description) : "") + '" />' +
           '<label class="f-label" for="f-category">Kategori (opsional)</label>' +
-          '<input id="f-category" class="f-input" type="text" value="' + (t ? esc(t.category) : "") + '" />' +
+          '<input id="f-category" class="f-input" type="text" value="' + (t ? esc(t.category) : (lastTxInput ? esc(lastTxInput.category) : "")) + '" />' +
           '<label class="f-label" for="f-amount">Jumlah (Rp)</label>' +
           '<input id="f-amount" class="f-input amount-input tnum" type="text" inputmode="numeric" value="' + (t ? groupAmount(t.amount) : "") + '" />' +
           '<p id="f-error" class="form-error hidden" role="alert"></p>' +
+          '<p id="f-saved" class="form-saved hidden" role="status"></p>' +
           '<button type="submit" class="btn-primary btn-submit-full" id="f-submit">' + (t ? "Simpan Perubahan" : "Tambah Transaksi") + "</button></form>";
         openSheet(t ? "Edit Transaksi" : "Tambah Transaksi", body);
         var paintKind = function () {
@@ -2457,6 +2460,7 @@
         $("f-amount").addEventListener("input", function () { $("f-amount").value = groupAmount(parseAmount($("f-amount").value)); });
         $("tx-form").addEventListener("submit", async function (e) {
           e.preventDefault();
+          if ($("f-submit").disabled) return; /* cegah simpan ganda saat tombol diklik dua kali */
           var desc = $("f-desc").value.trim();
           var date = $("f-date").value;
           var amount = parseAmount($("f-amount").value);
@@ -2474,7 +2478,22 @@
             } else {
               var newId = await allocateId(COL.transactions, "transaction");
               await commitWrites([setWrite(COL.transactions, String(newId), Object.assign({ id: newId }, fields))]);
-              await afterWrite("Transaksi ditambahkan.");
+              /* Formulir tambah TIDAK ditutup: tetap terbuka untuk input
+                 berikutnya. Tanggal/jenis/kategori dipertahankan seperti
+                 inputan terakhir, keterangan & jumlah dikosongkan. */
+              lastTxInput = { kind: fields.kind, date: fields.date, category: fields.category };
+              try { await loadAll(); setLoadState("ready"); renderTab(); } catch (e2) { /* jajak pendapat berkala akan menyusul */ }
+              $("f-date").value = fields.date;
+              $("f-category").value = fields.category;
+              $("f-desc").value = "";
+              $("f-amount").value = "";
+              $("f-error").classList.add("hidden");
+              var saved = $("f-saved");
+              saved.textContent = "Transaksi tersimpan — silakan input berikutnya. Tutup panel ini kalau sudah selesai.";
+              saved.classList.remove("hidden");
+              btn.disabled = false;
+              btn.textContent = "Tambah Transaksi";
+              $("f-desc").focus();
             }
           } catch (err) {
             btn.disabled = false;
