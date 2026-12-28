@@ -1967,7 +1967,11 @@
                   '<button type="button" class="mini-danger" data-pay-del-yes="' + p.id + '">Ya, hapus</button>' +
                   '<button type="button" class="mini-outline" data-pay-del-no="1">Batal</button></span></div>';
               } else {
-                del = '<div style="margin-top:0.5rem"><button type="button" data-pay-del="' + p.id + '" class="danger-text" style="display:inline-flex; align-items:center; gap:0.3rem; border:none; background:none; cursor:pointer; font-size:0.75rem; font-weight:600; padding:0.3rem 0">' +
+                del = '<div style="margin-top:0.5rem; display:flex; align-items:center; gap:1rem">' +
+                  '<button type="button" data-pay-edit="' + p.id + '" style="display:inline-flex; align-items:center; gap:0.3rem; border:none; background:none; cursor:pointer; font-size:0.75rem; font-weight:600; padding:0.3rem 0; color:var(--accent)">' +
+                  '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>' +
+                  " Edit pembayaran</button>" +
+                  '<button type="button" data-pay-del="' + p.id + '" class="danger-text" style="display:inline-flex; align-items:center; gap:0.3rem; border:none; background:none; cursor:pointer; font-size:0.75rem; font-weight:600; padding:0.3rem 0">' +
                   '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>' +
                   " Hapus pembayaran</button></div>";
               }
@@ -1992,6 +1996,9 @@
             var parts = b.getAttribute("data-pay-cell").split("|");
             openPaymentForm(Number(parts[0]), parts[1]);
           });
+        });
+        Array.prototype.forEach.call($("sheet-root").querySelectorAll("[data-pay-edit]"), function (b) {
+          b.addEventListener("click", function () { openPaymentForm(null, null, Number(b.getAttribute("data-pay-edit"))); });
         });
         Array.prototype.forEach.call($("sheet-root").querySelectorAll("[data-pay-del]"), function (b) {
           b.addEventListener("click", function () { confirmPayDelId = Number(b.getAttribute("data-pay-del")); renderMemberDetail(id); });
@@ -2154,6 +2161,9 @@
             else if (act === "member-edit") openMemberForm(mid ? Number(mid) : null);
           });
         });
+        Array.prototype.forEach.call($("sheet-root").querySelectorAll("[data-pay-edit]"), function (b) {
+          b.addEventListener("click", function () { openPaymentForm(null, null, Number(b.getAttribute("data-pay-edit"))); });
+        });
         Array.prototype.forEach.call($("sheet-root").querySelectorAll("[data-pay-del]"), function (b) {
           b.addEventListener("click", function () { confirmDeletePayment(Number(b.getAttribute("data-pay-del"))); });
         });
@@ -2272,18 +2282,28 @@
         }
         return { allocations: allocations, leftover: remaining };
       }
-      function openPaymentForm(preselectMemberId, presetPeriod) {
+      function openPaymentForm(preselectMemberId, presetPeriod, editPaymentId) {
         if (db.members.length === 0) {
           openSheet("Catat Pembayaran Iuran", '<p class="small" style="line-height:1.6">Belum ada anggota. Tambahkan anggota lewat tab Anggota.</p>');
           return;
         }
-        var paidMap = buildPaidMap(db.payments);
+        var editing = null;
+        if (editPaymentId) db.payments.forEach(function (pp) { if (pp.id === editPaymentId) editing = pp; });
+        if (editPaymentId && !editing) return;
+        /* Saat mengedit, pembayaran itu sendiri tidak dihitung sudah
+           terbayar, supaya alokasi barunya tidak bentrok dengan dirinya. */
+        var paidMap = buildPaidMap(editing
+          ? db.payments.filter(function (pp) { return pp.id !== editing.id; })
+          : db.payments);
         var first = null;
-        db.members.forEach(function (mm) { if (mm.id === preselectMemberId) first = mm; });
+        db.members.forEach(function (mm) { if (mm.id === (editing ? editing.memberId : preselectMemberId)) first = mm; });
         if (!first) db.members.forEach(function (mm) { if (!first && mm.active) first = mm; });
         if (!first) first = db.members[0];
-        var startPeriod = presetPeriod || currentPeriod();
-        var presetAmount = (presetPeriod && first) ? Math.max(0, db.dues - paidFor(paidMap, first.id, presetPeriod)) : 0;
+        var editPeriods = editing ? editing.allocations.map(function (a) { return a.period; }).sort() : [];
+        var startPeriod = editing ? (editPeriods[0] || currentPeriod()) : (presetPeriod || currentPeriod());
+        var presetAmount = editing ? editing.total
+          : ((presetPeriod && first) ? Math.max(0, db.dues - paidFor(paidMap, first.id, presetPeriod)) : 0);
+        var submitLabel = editing ? "Simpan Perubahan" : "Simpan Pembayaran";
         var options = db.members.map(function (mm) {
           return '<option value="' + mm.id + '"' + (first && mm.id === first.id ? " selected" : "") + ">" + esc(mm.name) + (mm.active ? "" : " (nonaktif)") + "</option>";
         }).join("");
@@ -2294,7 +2314,7 @@
           '<select id="f-member" class="f-input">' + options + "</select>" +
           '<div class="form-grid-2">' +
           '<div><label class="f-label" for="f-paidon">Tanggal uang diterima</label>' +
-          '<input id="f-paidon" class="f-input" type="date" required value="' + todayStr() + '" /></div>' +
+          '<input id="f-paidon" class="f-input" type="date" required value="' + (editing ? esc(editing.paidOn) : todayStr()) + '" /></div>' +
           '<div><label class="f-label" for="f-start">Untuk iuran mulai bulan</label>' +
           '<input id="f-start" class="f-input" type="month" required value="' + startPeriod + '" /></div></div>' +
           '<label class="f-label" for="f-amount">Jumlah uang diterima (Rp)</label>' +
@@ -2302,10 +2322,10 @@
           '<p class="xs muted" style="margin-top:0.3rem">Iuran saat ini ' + formatRp(db.dues) + " per bulan.</p>" +
           '<div id="f-alloc"></div>' +
           '<label class="f-label" for="f-note">Catatan (opsional)</label>' +
-          '<input id="f-note" class="f-input" type="text" placeholder="mis. dibayar tunai / transfer" />' +
+          '<input id="f-note" class="f-input" type="text" placeholder="mis. dibayar tunai / transfer" value="' + (editing ? esc(editing.note) : "") + '" />' +
           '<p id="f-error" class="form-error hidden" role="alert"></p>' +
-          '<button type="submit" class="btn-primary btn-submit-full" id="f-submit">Simpan Pembayaran</button></form>';
-        openSheet("Catat Pembayaran Iuran", body);
+          '<button type="submit" class="btn-primary btn-submit-full" id="f-submit">' + submitLabel + "</button></form>";
+        openSheet(editing ? "Edit Pembayaran Iuran" : "Catat Pembayaran Iuran", body);
         var currentAlloc = { allocations: [], leftover: 0 };
         var updateAlloc = function () {
           var memberId = Number($("f-member").value);
@@ -2354,14 +2374,21 @@
           btn.disabled = true;
           btn.textContent = "Menyimpan…";
           try {
-            var newId = await allocateId(COL.payments, "payment");
-            await commitWrites([setWrite(COL.payments, String(newId), {
-              id: newId, memberId: memberId, paidOn: paidOn, note: $("f-note").value.trim(), allocations: currentAlloc.allocations
-            })]);
-            await afterWrite("Pembayaran dicatat.");
+            if (editing) {
+              await commitWrites([updateWrite(COL.payments, String(editing.id), {
+                memberId: memberId, paidOn: paidOn, note: $("f-note").value.trim(), allocations: currentAlloc.allocations
+              })]);
+              await afterWrite("Pembayaran diperbarui.");
+            } else {
+              var newId = await allocateId(COL.payments, "payment");
+              await commitWrites([setWrite(COL.payments, String(newId), {
+                id: newId, memberId: memberId, paidOn: paidOn, note: $("f-note").value.trim(), allocations: currentAlloc.allocations
+              })]);
+              await afterWrite("Pembayaran dicatat.");
+            }
           } catch (err) {
             btn.disabled = false;
-            btn.textContent = "Simpan Pembayaran";
+            btn.textContent = submitLabel;
             formError("f-error", friendlyError(err));
           }
         });
