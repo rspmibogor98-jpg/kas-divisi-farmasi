@@ -781,6 +781,9 @@
       var iuranYear = new Date().getFullYear();
       var repFrom = new Date().getFullYear() + "-01";
       var repTo = new Date().getFullYear() + "-12";
+      /* Filter tanggal rincian Uang Masuk: bawaan tanggal 1 bulan ini s.d. hari ini */
+      var repCashFrom = (function () { var n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-01"; })();
+      var repCashTo = (function () { var n = new Date(); return n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0"); })();
       var repStatusPeriod = null; // diisi currentPeriod() saat init
       var pollTimer = null;
       var refreshInFlight = null;
@@ -2061,6 +2064,9 @@
         if (rf) rf.addEventListener("change", function () { if (rf.value) { repFrom = rf.value; renderTab(); } });
         if (rt) rt.addEventListener("change", function () { if (rt.value) { repTo = rt.value; renderTab(); } });
         if (sp) sp.addEventListener("change", function () { if (sp.value) { repStatusPeriod = sp.value; renderTab(); } });
+        var rcf = $("rep-cash-from"), rct = $("rep-cash-to");
+        if (rcf) rcf.addEventListener("change", function () { if (rcf.value) { repCashFrom = rcf.value; renderTab(); } });
+        if (rct) rct.addEventListener("change", function () { if (rct.value) { repCashTo = rct.value; renderTab(); } });
         Array.prototype.forEach.call(document.querySelectorAll("[data-dl]"), function (b) {
           b.addEventListener("click", function () { handleDownload(b.getAttribute("data-dl"), b); });
         });
@@ -3077,10 +3083,37 @@
             cells: periods.map(function (p) { return memberOwes(m, p) ? paidFor(paidMap, m.id, p) : null; })
           };
         });
+        /* Rincian per tanggal: pembayaran iuran (paidOn) + pemasukan lain
+           (date) yang DITERIMA dalam rentang tanggal terpilih, inklusif. */
+        var cashDateValid = repCashFrom <= repCashTo;
+        var inCashRange = function (d) { return cashDateValid && d >= repCashFrom && d <= repCashTo; };
+        var cashDetailPayments = db.payments.filter(function (p) { return inCashRange(p.paidOn); })
+          .sort(function (a, b) { return a.paidOn === b.paidOn ? a.id - b.id : a.paidOn < b.paidOn ? -1 : 1; })
+          .map(function (p) {
+            var periods2 = p.allocations.map(function (a) { return a.period; }).sort();
+            return {
+              date: p.paidOn, name: memberName(p.memberId),
+              covers: periods2.map(function (x) { return periodShort(x); }).join(", "),
+              amount: p.total, note: p.note || ""
+            };
+          });
+        var cashDetailOther = db.transactions.filter(function (t) { return t.kind === "in" && inCashRange(t.date); })
+          .sort(function (a, b) { return a.date === b.date ? a.id - b.id : a.date < b.date ? -1 : 1; })
+          .map(function (t) {
+            return { date: t.date, description: t.description, category: t.category || "", amount: t.amount };
+          });
+        var cashDetailDuesTotal = cashDetailPayments.reduce(function (sum, r) { return sum + r.amount; }, 0);
+        var cashDetailOtherTotal = cashDetailOther.reduce(function (sum, r) { return sum + r.amount; }, 0);
         return {
           periods: periods, rangeText: rangeLabel(repFrom, repTo), slug: repFrom + "_" + repTo,
           cashRows: cashRows, cashTotal: cashTotal, statusRows: statusRows,
-          matrixLabels: matrixLabels, matrixMembers: matrixMembers, dues: db.dues
+          matrixLabels: matrixLabels, matrixMembers: matrixMembers, dues: db.dues,
+          cashDateFrom: repCashFrom, cashDateTo: repCashTo, cashDateValid: cashDateValid,
+          cashDateText: repCashFrom === repCashTo ? dateLabel(repCashFrom) : dateLabel(repCashFrom) + " – " + dateLabel(repCashTo),
+          cashDateSlug: repCashFrom + "_" + repCashTo,
+          cashDetailPayments: cashDetailPayments, cashDetailOther: cashDetailOther,
+          cashDetailDuesTotal: cashDetailDuesTotal, cashDetailOtherTotal: cashDetailOtherTotal,
+          cashDetailTotal: cashDetailDuesTotal + cashDetailOtherTotal
         };
       }
       function statusText(s) { return s === "paid" ? "Lunas" : s === "partial" ? "Sebagian" : "Belum bayar"; }
@@ -3136,6 +3169,41 @@
             return '<tr><th scope="row" style="padding-left:0.75rem">' + periodLabel(r.period) + '</th><td class="tnum num">' + (r.duesReceived ? formatRp(r.duesReceived) : "—") + '</td><td class="tnum num">' + (r.otherIn ? formatRp(r.otherIn) : "—") + '</td><td class="tnum num">' + (r.out ? formatRp(r.out) : "—") + '</td><td class="tnum num strong' + (r.net < 0 ? " danger-text" : "") + '" style="padding-right:0.75rem">' + (r.net ? formatRp(r.net) : "—") + "</td></tr>";
           }).join("") +
           '</tbody><tfoot><tr><th scope="row" style="padding-left:0.75rem">Total ' + esc(R.rangeText) + '</th><td class="tnum num">' + formatRp(R.cashTotal.duesReceived) + '</td><td class="tnum num">' + formatRp(R.cashTotal.otherIn) + '</td><td class="tnum num">' + formatRp(R.cashTotal.out) + '</td><td class="tnum num" style="padding-right:0.75rem">' + formatRp(R.cashTotal.net) + "</td></tr></tfoot></table></div>";
+        /* Rincian per tanggal */
+        h += '<div class="card" style="margin-top:1rem; padding:1rem"><h3 style="font-weight:800">Rincian pembayaran per tanggal</h3>' +
+          '<p class="small muted" style="margin-top:0.25rem">Lihat siapa saja yang membayar pada tanggal tertentu dan berapa jumlahnya, berdasarkan <strong>tanggal uang diterima</strong>. Unduhan PDF/CSV Uang Masuk di bawah mengikuti rentang tanggal ini.</p>' +
+          '<div class="month-inputs">' +
+          '<div><label class="small strong" for="rep-cash-from" style="display:block">Dari tanggal</label><input id="rep-cash-from" type="date" value="' + R.cashDateFrom + '" style="margin-top:0.3rem" /></div>' +
+          '<div><label class="small strong" for="rep-cash-to" style="display:block">Sampai tanggal</label><input id="rep-cash-to" type="date" value="' + R.cashDateTo + '" style="margin-top:0.3rem" /></div>' +
+          '<p class="small strong accent-text" style="padding-bottom:0.5rem">' + esc(R.cashDateText) + "</p></div>";
+        if (!R.cashDateValid) {
+          h += '<p class="small strong danger-text" style="margin-top:0.75rem">Tanggal “dari” harus lebih awal atau sama dengan tanggal “sampai”.</p>';
+        } else {
+          h += '<h4 class="small strong" style="margin-top:1rem">Pembayaran iuran</h4>';
+          if (R.cashDetailPayments.length === 0) {
+            h += '<p class="small muted" style="margin-top:0.4rem">Tidak ada pembayaran iuran diterima pada rentang tanggal ini.</p>';
+          } else {
+            h += '<ul class="rows" style="margin-top:0.25rem">' + R.cashDetailPayments.map(function (r) {
+              return '<li style="padding-left:0; padding-right:0"><span style="flex:1; min-width:0"><span class="strong" style="display:block; overflow-wrap:anywhere">' + esc(r.name) + "</span>" +
+                '<span class="xs muted" style="display:block; line-height:1.5">Diterima ' + dateLabel(r.date) + " · untuk iuran " + esc(r.covers) + (r.note ? " · " + esc(r.note) : "") + "</span></span>" +
+                '<span class="tnum strong" style="flex-shrink:0">' + formatRp(r.amount) + "</span></li>";
+            }).join("") + "</ul>";
+          }
+          h += '<div style="display:flex; justify-content:space-between; gap:0.75rem; margin-top:0.6rem"><span class="small strong">Subtotal iuran</span><span class="tnum strong">' + formatRp(R.cashDetailDuesTotal) + "</span></div>";
+          h += '<h4 class="small strong" style="margin-top:1rem">Pemasukan lain</h4>';
+          if (R.cashDetailOther.length === 0) {
+            h += '<p class="small muted" style="margin-top:0.4rem">Tidak ada pemasukan lain pada rentang tanggal ini.</p>';
+          } else {
+            h += '<ul class="rows" style="margin-top:0.25rem">' + R.cashDetailOther.map(function (r) {
+              return '<li style="padding-left:0; padding-right:0"><span style="flex:1; min-width:0"><span class="strong" style="display:block; overflow-wrap:anywhere">' + esc(r.description) + "</span>" +
+                '<span class="xs muted" style="display:block; line-height:1.5">Diterima ' + dateLabel(r.date) + (r.category ? " · " + esc(r.category) : "") + "</span></span>" +
+                '<span class="tnum strong" style="flex-shrink:0">' + formatRp(r.amount) + "</span></li>";
+            }).join("") + "</ul>";
+          }
+          h += '<div style="display:flex; justify-content:space-between; gap:0.75rem; margin-top:0.6rem"><span class="small strong">Subtotal pemasukan lain</span><span class="tnum strong">' + formatRp(R.cashDetailOtherTotal) + "</span></div>" +
+            '<div style="display:flex; justify-content:space-between; gap:0.75rem; margin-top:0.75rem; padding-top:0.75rem; border-top:1px solid var(--border)"><span class="strong">Total uang masuk ' + esc(R.cashDateText) + '</span><span class="tnum strong">' + formatRp(R.cashDetailTotal) + "</span></div>";
+        }
+        h += "</div>";
         h += '<div style="margin-top:0.75rem; display:flex; flex-wrap:wrap; gap:0.5rem">' +
           '<button type="button" class="dl-btn dl-outline" data-preview="cash"' + (R.periods.length === 0 ? " disabled" : "") + ">" + eyeIcon + " Pratinjau PDF</button>" +
           '<button type="button" class="dl-btn dl-solid" data-dl="pdf-cash"' + (R.periods.length === 0 ? " disabled" : "") + ">" + fileIcon + " Unduh PDF Uang Masuk</button>" +
@@ -3201,8 +3269,17 @@
               ["Laporan Uang Masuk (berdasarkan bulan uang diterima)", R.rangeText],
               ["Bulan", "Iuran Diterima (Rp)", "Pemasukan Lain (Rp)", "Pengeluaran (Rp)", "Arus Bersih (Rp)"]
             ].concat(R.cashRows.map(function (r) { return [periodLabel(r.period), r.duesReceived, r.otherIn, r.out, r.net]; }))
-              .concat([["Total", R.cashTotal.duesReceived, R.cashTotal.otherIn, R.cashTotal.out, R.cashTotal.net]]))],
-              { type: "text/csv;charset=utf-8" }), "laporan-uang-masuk-" + R.slug + ".csv");
+              .concat([["Total", R.cashTotal.duesReceived, R.cashTotal.otherIn, R.cashTotal.out, R.cashTotal.net]])
+              .concat([[], ["Rincian pembayaran per tanggal (berdasarkan tanggal uang diterima)", R.cashDateText],
+                ["Tanggal Diterima", "Anggota", "Untuk Iuran Bulan", "Jumlah (Rp)", "Catatan"]])
+              .concat(R.cashDetailPayments.map(function (r) { return [r.date, r.name, r.covers, r.amount, r.note]; }))
+              .concat([["Subtotal iuran", "", "", R.cashDetailDuesTotal, ""],
+                [], ["Pemasukan lain per tanggal", R.cashDateText],
+                ["Tanggal Diterima", "Keterangan", "Kategori", "Jumlah (Rp)", ""]])
+              .concat(R.cashDetailOther.map(function (r) { return [r.date, r.description, r.category, r.amount, ""]; }))
+              .concat([["Subtotal pemasukan lain", "", "", R.cashDetailOtherTotal, ""],
+                ["Total uang masuk " + R.cashDateText, "", "", R.cashDetailTotal, ""]]))],
+              { type: "text/csv;charset=utf-8" }), "laporan-uang-masuk-" + R.slug + "-rincian-" + R.cashDateSlug + ".csv");
           } else if (kind === "csv-status") {
             downloadBlob(new Blob([csvContent([
               ["Laporan Status Iuran (berdasarkan bulan iuran)", periodLabel(repStatusPeriod)],
@@ -3278,6 +3355,36 @@
           columnStyles: { 0: { fontStyle: "bold" }, 1: { halign: "right", cellWidth: 34 }, 2: { halign: "right", cellWidth: 30 }, 3: { halign: "right", cellWidth: 30 }, 4: { halign: "right", fontStyle: "bold", cellWidth: 34 } }
         }, pdfTableStyles()));
       }
+      function cashDetailPdf(doc, startY, R) {
+        var y = startY;
+        doc.setFontSize(11); doc.setTextColor(TEAL_DARK[0], TEAL_DARK[1], TEAL_DARK[2]); doc.setFont("helvetica", "bold");
+        doc.text("Rincian pembayaran per tanggal — " + R.cashDateText, 14, y);
+        doc.setFontSize(8.5); doc.setFont("helvetica", "normal"); doc.setTextColor(GREY[0], GREY[1], GREY[2]);
+        doc.text("Berdasarkan tanggal uang diterima. Kolom iuran menunjukkan bulan iuran yang dicakup pembayaran.", 14, y + 5);
+        doc.autoTable(Object.assign({
+          startY: y + 8,
+          head: [["Tanggal Diterima", "Anggota", "Untuk Iuran Bulan", "Jumlah"]],
+          body: R.cashDetailPayments.length ? R.cashDetailPayments.map(function (r) {
+            return [dateLabel(r.date), r.name + (r.note ? " (" + r.note + ")" : ""), r.covers, formatRp(r.amount)];
+          }) : [["—", "Tidak ada pembayaran iuran pada rentang tanggal ini", "—", "—"]],
+          foot: [["Subtotal iuran", "", "", formatRp(R.cashDetailDuesTotal)]],
+          footStyles: { fillColor: LIGHT, textColor: TEAL_DARK, fontStyle: "bold" },
+          columnStyles: { 0: { cellWidth: 34 }, 2: { cellWidth: 42 }, 3: { halign: "right", fontStyle: "bold", cellWidth: 30 } }
+        }, pdfTableStyles()));
+        y = doc.lastAutoTable.finalY + 6;
+        doc.autoTable(Object.assign({
+          startY: y,
+          head: [["Tanggal Diterima", "Pemasukan Lain", "Kategori", "Jumlah"]],
+          body: R.cashDetailOther.length ? R.cashDetailOther.map(function (r) {
+            return [dateLabel(r.date), r.description, r.category || "—", formatRp(r.amount)];
+          }) : [["—", "Tidak ada pemasukan lain pada rentang tanggal ini", "—", "—"]],
+          foot: [["Subtotal pemasukan lain", "", "", formatRp(R.cashDetailOtherTotal)],
+            ["Total uang masuk " + R.cashDateText, "", "", formatRp(R.cashDetailTotal)]],
+          footStyles: { fillColor: LIGHT, textColor: TEAL_DARK, fontStyle: "bold" },
+          columnStyles: { 0: { cellWidth: 34 }, 2: { cellWidth: 42 }, 3: { halign: "right", fontStyle: "bold", cellWidth: 30 } }
+        }, pdfTableStyles()));
+        return doc.lastAutoTable.finalY;
+      }
       function statusTablePdf(doc, startY, rows) {
         doc.autoTable(Object.assign({
           startY: startY,
@@ -3348,13 +3455,13 @@
           doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
           y = pdfHeader(doc, "Laporan Uang Masuk — " + R.rangeText, "Berdasarkan bulan uang diterima — bukan bulan iurannya. Contoh: bayar Rp30.000 di Januari untuk 3 bulan, tercatat penuh Rp30.000 masuk di Januari.");
           cashTablePdf(doc, y, R);
-          var fy = doc.lastAutoTable.finalY + 8;
+          var fy = cashDetailPdf(doc, doc.lastAutoTable.finalY + 10, R) + 8;
           doc.setFontSize(9); doc.setTextColor(GREY[0], GREY[1], GREY[2]); doc.setFont("helvetica", "italic");
           var w1 = doc.splitTextToSize("Laporan ini hanya menghitung arus kas berdasarkan tanggal uang diterima/dikeluarkan.", doc.internal.pageSize.getWidth() - 28);
           doc.text(w1, 14, fy);
           var w2 = doc.splitTextToSize("Untuk melihat siapa yang sudah/belum lunas per bulan iuran, lihat Laporan Status Iuran.", doc.internal.pageSize.getWidth() - 28);
           doc.text(w2, 14, fy + w1.length * 4.6 + 1);
-          filename = "laporan-uang-masuk-" + R.slug + ".pdf";
+          filename = "laporan-uang-masuk-" + R.slug + "-rincian-" + R.cashDateSlug + ".pdf";
         } else if (kind === "status") {
           doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
           var lunas = R.statusRows.filter(function (r) { return r.status === "paid"; }).length;
@@ -3407,7 +3514,7 @@
           '<div style="margin-top:1.25rem; display:flex; justify-content:space-between; gap:0.75rem; font-size:11px; color:#5c6f6a"><p>Laporan ini dibuat otomatis dari data aplikasi.</p><p style="flex-shrink:0">Halaman ' + page + " dari " + count + "</p></div>" +
           "</div></section>";
       }
-      function cashPaperInner(R) {
+      function cashPaperInner(R, includeDetail) {
         return '<table><colgroup><col style="width:21%"/><col style="width:21%"/><col style="width:20%"/><col style="width:18%"/><col style="width:20%"/></colgroup>' +
           '<thead><tr><th>Bulan</th><th class="r">Iuran Diterima</th><th class="r">Masuk Lain</th><th class="r">Keluar</th><th class="r">Bersih</th></tr></thead><tbody>' +
           R.cashRows.map(function (r, i) {
@@ -3415,7 +3522,24 @@
           }).join("") +
           '<tr style="background:#e9efec; font-weight:700"><th style="text-align:left">Total ' + esc(R.rangeText) + '</th><td class="r tnum">' + formatRp(R.cashTotal.duesReceived) + '</td><td class="r tnum">' + formatRp(R.cashTotal.otherIn) + '</td><td class="r tnum">' + formatRp(R.cashTotal.out) + '</td><td class="r tnum">' + formatRp(R.cashTotal.net) + "</td></tr>" +
           "</tbody></table>" +
+          (includeDetail ? cashDetailPaperInner(R) : "") +
           '<p style="margin-top:0.75rem; font-size:11px; font-style:italic; color:#5c6f6a; line-height:1.55">Laporan ini hanya menghitung arus kas berdasarkan tanggal uang diterima/dikeluarkan. Untuk melihat siapa yang sudah/belum lunas per bulan iuran, lihat Laporan Status Iuran.</p>';
+      }
+      function cashDetailPaperInner(R) {
+        var h = '<h4 style="margin-top:1rem; font-size:13px; font-weight:800; color:#042f2e">Rincian pembayaran per tanggal — ' + esc(R.cashDateText) + "</h4>" +
+          '<p style="margin-top:0.2rem; font-size:11px; color:#5c6f6a">Berdasarkan tanggal uang diterima. Kolom iuran menunjukkan bulan iuran yang dicakup pembayaran.</p>';
+        h += '<table style="margin-top:0.5rem"><thead><tr><th>Tanggal Diterima</th><th>Anggota</th><th>Untuk Iuran Bulan</th><th class="r">Jumlah</th></tr></thead><tbody>' +
+          (R.cashDetailPayments.length ? R.cashDetailPayments.map(function (r, i) {
+            return '<tr' + (i % 2 === 1 ? ' style="background:#f4f7f5"' : "") + '><td>' + dateLabel(r.date) + '</td><td style="overflow-wrap:anywhere">' + esc(r.name) + (r.note ? ' <span style="color:#5c6f6a">(' + esc(r.note) + ")</span>" : "") + "</td><td>" + esc(r.covers) + '</td><td class="r tnum" style="font-weight:700">' + formatRp(r.amount) + "</td></tr>";
+          }).join("") : '<tr><td colspan="4">Tidak ada pembayaran iuran pada rentang tanggal ini</td></tr>') +
+          '<tr style="background:#e9efec; font-weight:700"><td colspan="3">Subtotal iuran</td><td class="r tnum">' + formatRp(R.cashDetailDuesTotal) + "</td></tr></tbody></table>";
+        h += '<table style="margin-top:0.75rem"><thead><tr><th>Tanggal Diterima</th><th>Pemasukan Lain</th><th>Kategori</th><th class="r">Jumlah</th></tr></thead><tbody>' +
+          (R.cashDetailOther.length ? R.cashDetailOther.map(function (r, i) {
+            return '<tr' + (i % 2 === 1 ? ' style="background:#f4f7f5"' : "") + '><td>' + dateLabel(r.date) + '</td><td style="overflow-wrap:anywhere">' + esc(r.description) + "</td><td>" + esc(r.category || "—") + '</td><td class="r tnum" style="font-weight:700">' + formatRp(r.amount) + "</td></tr>";
+          }).join("") : '<tr><td colspan="4">Tidak ada pemasukan lain pada rentang tanggal ini</td></tr>') +
+          '<tr style="background:#e9efec; font-weight:700"><td colspan="3">Subtotal pemasukan lain</td><td class="r tnum">' + formatRp(R.cashDetailOtherTotal) + "</td></tr>" +
+          '<tr style="background:#e9efec; font-weight:700"><td colspan="3">Total uang masuk ' + esc(R.cashDateText) + '</td><td class="r tnum">' + formatRp(R.cashDetailTotal) + "</td></tr></tbody></table>";
+        return h;
       }
       function statusPaperInner(R) {
         /* Sama seperti pratinjau aplikasi utama: daftar per anggota,
@@ -3483,7 +3607,7 @@
           title = "PDF Uang Masuk"; dlKind = "pdf-cash";
           pages = paperPage("Laporan Uang Masuk — " + R.rangeText,
             "Berdasarkan bulan uang diterima — bukan bulan iurannya. Contoh: bayar Rp30.000 di Januari untuk 3 bulan, tercatat penuh Rp30.000 masuk di Januari.",
-            1, 1, cashPaperInner(R));
+            1, 1, cashPaperInner(R, true));
         } else if (kind === "status") {
           title = "PDF Status Iuran"; dlKind = "pdf-status";
           var lunas = R.statusRows.filter(function (r) { return r.status === "paid"; }).length;
@@ -3510,7 +3634,7 @@
           pages += paperPage("3. Matriks Iuran — " + R.rangeText,
             "Jumlah terbayar per bulan iuran. Iuran " + formatRp(R.dues) + "/bulan. Angka pada kolom bulan dalam Rupiah (Rp).", 3, 3, matrixPaperInner(R));
         }
-        var fileName = dlKind === "pdf-cash" ? "laporan-uang-masuk-" + R.slug + ".pdf"
+        var fileName = dlKind === "pdf-cash" ? "laporan-uang-masuk-" + R.slug + "-rincian-" + R.cashDateSlug + ".pdf"
           : dlKind === "pdf-status" ? "laporan-status-iuran-" + repStatusPeriod + ".pdf"
           : dlKind === "pdf-matrix" ? "matriks-iuran-" + R.slug + ".pdf"
           : "laporan-lengkap-kas-" + R.slug + "-" + repStatusPeriod + ".pdf";
