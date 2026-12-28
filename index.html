@@ -821,6 +821,15 @@
       }
       function rangeLabel(from, to) { return from === to ? periodLabel(from) : periodLabel(from) + " – " + periodLabel(to); }
       function duesStatus(paid, dues) { return paid >= dues ? "paid" : paid > 0 ? "partial" : "unpaid"; }
+      /* Kewajiban iuran: mulai startPeriod sampai SEBELUM endPeriod.
+         endPeriod = bulan berhenti: bulan itu dan seterusnya tidak
+         ditagih/tidak menunggak. Kosong = masih wajib iuran. */
+      function memberOwes(m, period) {
+        return period >= m.startPeriod && (!m.endPeriod || period < m.endPeriod);
+      }
+      function memberStopped(m, period) {
+        return !!(m.endPeriod && m.endPeriod <= (period || currentPeriod()));
+      }
       function esc(s) {
         return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
           return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
@@ -1184,6 +1193,8 @@
               name: asStr(d.data.name),
               note: asStr(d.data.note),
               startPeriod: asStr(d.data.startPeriod),
+              endPeriod: asStr(d.data.endPeriod),
+              endNote: asStr(d.data.endNote),
               active: d.data.active !== false
             };
           }).sort(function (a, b) { return a.name.localeCompare(b.name, "id-ID"); }),
@@ -1639,7 +1650,7 @@
         var t = totals();
         var tp = currentPeriod();
         var paidMap = buildPaidMap(db.payments);
-        var arrears = db.members.filter(function (m) { return m.active && m.startPeriod <= tp; })
+        var arrears = db.members.filter(function (m) { return m.active && memberOwes(m, tp); })
           .map(function (m) { return { member: m, paid: paidFor(paidMap, m.id, tp), kurang: db.dues - paidFor(paidMap, m.id, tp) }; })
           .filter(function (a) { return a.kurang > 0; })
           .sort(function (a, b) { return b.kurang - a.kurang; });
@@ -1716,13 +1727,13 @@
         var collected = db.payments.reduce(function (s, p) {
           return s + p.allocations.filter(function (a) { return a.period.indexOf(year + "-") === 0; }).reduce(function (x, a) { return x + a.amount; }, 0);
         }, 0);
-        var target = db.members.filter(function (m) { return m.active; }).reduce(function (s, m) {
-          return s + months.filter(function (p) { return p >= m.startPeriod && p <= now; }).length * db.dues;
+        var target = db.members.filter(function (m) { return m.active || m.endPeriod; }).reduce(function (s, m) {
+          return s + months.filter(function (p) { return memberOwes(m, p) && p <= now; }).length * db.dues;
         }, 0);
         var pct = target > 0 ? Math.min(100, Math.round((collected / target) * 100)) : 0;
 
         function cellHtml(member, period) {
-          if (period < member.startPeriod) return '<span class="muted" style="opacity:0.5">—</span>';
+          if (!memberOwes(member, period)) return '<span class="muted" style="opacity:0.5" title="' + (member.endPeriod && period >= member.endPeriod ? "Sudah berhenti iuran" : "Belum mulai iuran") + '">—</span>';
           var paid = paidFor(paidMap, member.id, period);
           var st = duesStatus(paid, db.dues);
           var inner = chipHtml(st) + (paid > 0 && paid < db.dues ? '<span class="tnum" style="display:block; font-size:10px; color:var(--dim)">' + formatRp(paid) + "</span>" : "");
@@ -1750,13 +1761,13 @@
             MONTH_SHORT.map(function (m) { return '<th scope="col" style="text-align:center; padding-left:0.2rem; padding-right:0.2rem">' + m + "</th>"; }).join("") +
             "</tr></thead><tbody>" + db.members.map(function (member) {
               return '<tr><th scope="row" style="padding-left:0.75rem"><button type="button" data-member="' + member.id + '" style="border:none; background:none; font:inherit; font-weight:600; cursor:pointer; color:inherit; padding:0.3rem 0">' + esc(member.name) + "</button>" +
-                (member.active ? "" : ' <span class="xs muted">Nonaktif</span>') + "</th>" +
+                (memberStopped(member) ? ' <span class="xs muted">Berhenti</span>' : member.active ? "" : ' <span class="xs muted">Nonaktif</span>') + "</th>" +
                 months.map(function (p) { return '<td style="text-align:center; padding-left:0.15rem; padding-right:0.15rem">' + cellHtml(member, p) + "</td>"; }).join("") + "</tr>";
             }).join("") + "</tbody></table></div>";
 
           h += '<div class="phone-only stack-sm">' + db.members.map(function (member) {
             return '<section class="card" style="padding:1rem"><button type="button" data-member="' + member.id + '" style="border:none; background:none; font:inherit; font-weight:800; cursor:pointer; color:inherit; padding:0.3rem 0">' + esc(member.name) + "</button>" +
-              (member.active ? "" : ' <span class="xs muted">Nonaktif</span>') +
+              (memberStopped(member) ? ' <span class="xs muted">Berhenti</span>' : member.active ? "" : ' <span class="xs muted">Nonaktif</span>') +
               '<div class="month-chips">' + months.map(function (p, i) {
                 return '<div class="month-chip"><span class="m">' + MONTH_SHORT[i] + "</span>" + cellHtml(member, p) + "</div>";
               }).join("") + "</div></section>";
@@ -1869,7 +1880,7 @@
       function memberArrearsTotal(member, paidMap) {
         var now = currentPeriod(), total = 0, p = member.startPeriod;
         var guard = 0;
-        while (p <= now && guard < 600) { total += Math.max(0, db.dues - paidFor(paidMap, member.id, p)); p = addPeriod(p, 1); guard++; }
+        while (p <= now && memberOwes(member, p) && guard < 600) { total += Math.max(0, db.dues - paidFor(paidMap, member.id, p)); p = addPeriod(p, 1); guard++; }
         return total;
       }
       function viewAnggota() {
@@ -1886,13 +1897,13 @@
         } else {
           h += '<ul class="rows card">' + visible.map(function (m) {
             var arr = memberArrearsTotal(m, paidMap);
-            var status = m.startPeriod <= tp ? duesStatus(paidFor(paidMap, m.id, tp), db.dues) : null;
+            var status = memberOwes(m, tp) ? duesStatus(paidFor(paidMap, m.id, tp), db.dues) : null;
             return '<li><button type="button" class="row-btn" data-member="' + m.id + '">' + avatarHtml(m.name) +
               '<span style="flex:1; min-width:0"><span class="strong" style="display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis">' + esc(m.name) +
-              (m.active ? "" : ' <span class="xs muted" style="font-weight:500">Nonaktif</span>') + "</span>" +
+              (memberStopped(m, tp) ? ' <span class="xs muted" style="font-weight:500">Berhenti</span>' : m.active ? "" : ' <span class="xs muted" style="font-weight:500">Nonaktif</span>') + "</span>" +
               '<span class="xs muted" style="display:block; line-height:1.45">' + esc(m.note || "—") +
               (arr > 0 ? ' <span class="strong amber-text">· total tunggakan ' + formatRp(arr) + "</span>" : "") + "</span></span>" +
-              (status ? chipHtml(status) : "") + "</button>" +
+              (status ? chipHtml(status) : memberStopped(m, tp) ? '<span class="chip" style="background:var(--surface-alt); color:var(--dim)">Berhenti</span>' : "") + "</button>" +
               (role === "admin" ? '<button type="button" class="icon-btn-round" data-member-edit="' + m.id + '" aria-label="Edit anggota ' + esc(m.name) + '">' + ICON_EDIT + "</button>" : "") + "</li>";
           }).join("") + "</ul>";
           h += '<p class="xs muted">Chip menunjukkan status iuran bulan ini (' + periodLabel(tp) + ").</p>";
@@ -1925,7 +1936,8 @@
         body += '<div class="meta-row">' +
           (m.note ? "<span>" + esc(m.note) + "</span>" : "") +
           "<span>Mulai iuran " + periodLabel(m.startPeriod) + "</span>" +
-          "<span>" + (m.active ? "Aktif" : "Nonaktif") + "</span>" +
+          (m.endPeriod ? "<span>Berhenti iuran mulai " + periodLabel(m.endPeriod) + (m.endNote ? " — " + esc(m.endNote) : "") + "</span>" : "") +
+          "<span>" + (memberStopped(m) ? "Berhenti" : m.active ? "Aktif" : "Nonaktif") + "</span>" +
           (arr > 0
             ? '<span class="strong amber-text">Total tunggakan ' + formatRp(arr) + "</span>"
             : '<span class="strong" style="color:var(--accent)">Tidak ada tunggakan</span>') +
@@ -1938,8 +1950,8 @@
           "</div></div>" +
           '<div class="detail-months">' + months.map(function (p, i) {
             var cell;
-            if (p < m.startPeriod) {
-              cell = '<span class="muted" style="opacity:0.5">—</span>';
+            if (!memberOwes(m, p)) {
+              cell = '<span class="muted" style="opacity:0.5" title="' + (m.endPeriod && p >= m.endPeriod ? "Sudah berhenti iuran" : "Belum mulai iuran") + '">—</span>';
             } else {
               var chip = chipHtml(duesStatus(paidFor(paidMap, m.id, p), db.dues));
               cell = role === "admin"
@@ -2193,6 +2205,11 @@
           '<label class="f-label" for="f-start">Mulai wajib iuran dari bulan</label>' +
           '<input id="f-start" class="f-input" type="month" required value="' + (m ? esc(m.startPeriod) : currentPeriod()) + '" />' +
           '<p class="xs muted" style="margin-top:0.3rem">Bulan sebelum ini tidak dihitung sebagai tunggakan.</p>' +
+          '<label class="f-label" for="f-end">Berhenti iuran mulai bulan (opsional)</label>' +
+          '<input id="f-end" class="f-input" type="month" value="' + (m ? esc(m.endPeriod || "") : "") + '" />' +
+          '<p class="xs muted" style="margin-top:0.3rem">Isi kalau anggota berhenti: mulai bulan ini ia tidak ditagih dan tidak muncul sebagai tunggakan. Kosongkan kalau masih aktif. Tunggakan bulan-bulan sebelumnya tetap tercatat.</p>' +
+          '<label class="f-label" for="f-endnote">Keterangan berhenti (opsional)</label>' +
+          '<input id="f-endnote" class="f-input" type="text" value="' + (m ? esc(m.endNote || "") : "") + '" placeholder="mis. pindah unit / resign" />' +
           (m ? '<label class="check-row"><input type="checkbox" id="f-active"' + (m.active ? " checked" : "") + " /> Anggota aktif (nonaktif tidak dihitung menunggak)</label>" : "") +
           '<p id="f-error" class="form-error hidden" role="alert"></p>' +
           '<button type="submit" class="btn-primary btn-submit-full" id="f-submit">' + (m ? "Simpan Perubahan" : "Tambah Anggota") + "</button>" +
@@ -2210,19 +2227,24 @@
           var start = $("f-start").value;
           if (!name) { formError("f-error", "Nama anggota wajib diisi."); return; }
           if (!/^\d{4}-\d{2}$/.test(start)) { formError("f-error", "Bulan mulai wajib dipilih."); return; }
+          var end = $("f-end").value;
+          if (end && !/^\d{4}-(0[1-9]|1[0-2])$/.test(end)) { formError("f-error", "Bulan berhenti tidak valid."); return; }
+          if (end && end < start) { formError("f-error", "Bulan berhenti tidak boleh sebelum bulan mulai iuran."); return; }
           var btn = $("f-submit");
           btn.disabled = true;
           btn.textContent = "Menyimpan…";
           try {
             if (m) {
               await commitWrites([updateWrite(COL.members, String(m.id), {
-                name: name, note: $("f-note").value.trim(), startPeriod: start, active: $("f-active").checked
+                name: name, note: $("f-note").value.trim(), startPeriod: start,
+                endPeriod: end, endNote: $("f-endnote").value.trim(), active: $("f-active").checked
               })]);
               await afterWrite("Anggota diperbarui.");
             } else {
               var newId = await allocateId(COL.members, "member");
               await commitWrites([setWrite(COL.members, String(newId), {
-                id: newId, name: name, note: $("f-note").value.trim(), startPeriod: start, active: true
+                id: newId, name: name, note: $("f-note").value.trim(), startPeriod: start,
+                endPeriod: end, endNote: $("f-endnote").value.trim(), active: true
               })]);
               await afterWrite("Anggota ditambahkan.");
             }
@@ -2542,7 +2564,7 @@
           source: "firebase",
           appName: db.appName,
           monthlyDues: db.dues,
-          members: db.members.map(function (m) { return { id: m.id, name: m.name, note: m.note, startPeriod: m.startPeriod, active: m.active }; }),
+          members: db.members.map(function (m) { return { id: m.id, name: m.name, note: m.note, startPeriod: m.startPeriod, endPeriod: m.endPeriod || "", endNote: m.endNote || "", active: m.active }; }),
           payments: db.payments.map(function (p) { return { id: p.id, memberId: p.memberId, paidOn: p.paidOn, note: p.note, allocations: p.allocations.map(function (a) { return { period: a.period, amount: a.amount }; }) }; }),
           transactions: db.transactions.map(function (t) { return { id: t.id, kind: t.kind, date: t.date, description: t.description, category: t.category, amount: t.amount }; })
         };
@@ -2569,7 +2591,8 @@
           memberIds[item.id] = true;
           if (typeof item.name !== "string" || !item.name.trim()) fail("nama anggota ke-" + (i + 1) + " tidak sesuai.");
           if (!PERIOD_RE.test(String(item.startPeriod || ""))) fail("periode mulai anggota ke-" + (i + 1) + " harus berformat YYYY-MM.");
-          return { id: item.id, name: item.name, note: typeof item.note === "string" ? item.note : "", startPeriod: item.startPeriod, active: item.active !== false };
+          if (item.endPeriod && !PERIOD_RE.test(String(item.endPeriod))) fail("periode berhenti anggota ke-" + (i + 1) + " harus berformat YYYY-MM.");
+          return { id: item.id, name: item.name, note: typeof item.note === "string" ? item.note : "", startPeriod: item.startPeriod, endPeriod: typeof item.endPeriod === "string" ? item.endPeriod : "", endNote: typeof item.endNote === "string" ? item.endNote : "", active: item.active !== false };
         });
         var paymentIds = {};
         var payments = raw.payments.map(function (item, i) {
@@ -2968,7 +2991,7 @@
 
       async function restoreSnapshot(snap) {
         var members = snap.members.map(function (m) {
-          return { id: Number(m.id) || 0, name: String(m.name || ""), note: String(m.note || ""), startPeriod: String(m.startPeriod || ""), active: m.active !== false };
+          return { id: Number(m.id) || 0, name: String(m.name || ""), note: String(m.note || ""), startPeriod: String(m.startPeriod || ""), endPeriod: String(m.endPeriod || ""), endNote: String(m.endNote || ""), active: m.active !== false };
         }).filter(function (m) { return m.id > 0; });
         var payments = snap.payments.map(function (p) {
           var allocs = (Array.isArray(p.allocations) ? p.allocations : []).filter(function (a) { return a && typeof a.period === "string" && typeof a.amount === "number"; })
@@ -3030,7 +3053,7 @@
         var cashTotal = cashRows.reduce(function (acc, r) {
           return { duesReceived: acc.duesReceived + r.duesReceived, otherIn: acc.otherIn + r.otherIn, out: acc.out + r.out, net: acc.net + r.net };
         }, { duesReceived: 0, otherIn: 0, out: 0, net: 0 });
-        var statusRows = db.members.filter(function (m) { return m.active && m.startPeriod <= repStatusPeriod; }).map(function (m) {
+        var statusRows = db.members.filter(function (m) { return m.active && memberOwes(m, repStatusPeriod); }).map(function (m) {
           var paid = paidFor(paidMap, m.id, repStatusPeriod);
           var covering = db.payments.filter(function (p) {
             return p.memberId === m.id && p.allocations.some(function (a) { return a.period === repStatusPeriod; });
@@ -3050,8 +3073,8 @@
         });
         var matrixMembers = db.members.map(function (m) {
           return {
-            name: m.name, active: m.active, startPeriod: m.startPeriod,
-            cells: periods.map(function (p) { return p < m.startPeriod ? null : paidFor(paidMap, m.id, p); })
+            name: m.name, active: m.active, startPeriod: m.startPeriod, endPeriod: m.endPeriod || "",
+            cells: periods.map(function (p) { return memberOwes(m, p) ? paidFor(paidMap, m.id, p) : null; })
           };
         });
         return {
