@@ -1173,8 +1173,21 @@
         return (await sha256Hex(salt + ":" + pin)) === hash;
       }
 
-      function asNum(v, fb) { return typeof v === "number" && isFinite(v) ? v : fb || 0; }
+      function asNum(v, fb) { var n = typeof v === "number" ? v : Number(v); return isFinite(n) ? n : fb || 0; }
       function asStr(v) { return typeof v === "string" ? v : ""; }
+      /* Tanggal data lama bisa tersimpan bukan YYYY-MM-DD (mis.
+         3/12/2026 atau 2026-12-3). Tanpa dinormalkan, pembayaran itu
+         lolos dari saringan bulan di tab Transaksi padahal status
+         iurannya lunas — contoh Rachma: bayar 3 & 9 Desember, yang
+         tampil cuma satu. Normalkan semua tanggal saat dimuat. */
+      function normDate(v) {
+        var s = asStr(v).trim();
+        var m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+        if (m) return m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+        m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/);
+        if (m) return m[3] + "-" + m[2].padStart(2, "0") + "-" + m[1].padStart(2, "0");
+        return s;
+      }
 
       async function loadAll() {
         var results = await Promise.all([
@@ -1205,12 +1218,12 @@
           }).sort(function (a, b) { return a.name.localeCompare(b.name, "id-ID"); }),
           payments: results[2].map(function (d) {
             var allocs = (Array.isArray(d.data.allocations) ? d.data.allocations : [])
-              .filter(function (a) { return a && typeof a.period === "string" && typeof a.amount === "number"; })
-              .map(function (a) { return { period: a.period, amount: a.amount }; });
+              .filter(function (a) { return a && typeof a.period === "string" && isFinite(Number(a.amount)); })
+              .map(function (a) { return { period: a.period, amount: Number(a.amount) }; });
             return {
               id: asNum(d.data.id, Number(d.id) || 0),
               memberId: asNum(d.data.memberId),
-              paidOn: asStr(d.data.paidOn),
+              paidOn: normDate(d.data.paidOn),
               note: asStr(d.data.note),
               total: allocs.reduce(function (s, a) { return s + a.amount; }, 0),
               allocations: allocs
@@ -1220,7 +1233,7 @@
             return {
               id: asNum(d.data.id, Number(d.id) || 0),
               kind: d.data.kind === "out" ? "out" : "in",
-              date: asStr(d.data.date),
+              date: normDate(d.data.date),
               description: asStr(d.data.description),
               category: asStr(d.data.category),
               amount: asNum(d.data.amount)
@@ -1791,7 +1804,7 @@
           return {
             key: "p" + p.id, date: p.paidOn, sortId: p.id, kind: "payment", rid: p.id,
             title: "Iuran — " + memberName(p.memberId),
-            sub: (periods.length > 1 ? "Untuk " + periodShort(first) + " – " + periodShort(last) : "Untuk " + periodLabel(first)) + (p.note ? " · " + p.note : ""),
+            sub: (periods.length > 1 ? "Untuk " + periodShort(first) + " – " + periodShort(last) : "Untuk " + periodLabel(first)) + " · diterima " + dateLabel(p.paidOn) + (p.note ? " · " + p.note : ""),
             amount: p.total
           };
         }).concat(db.transactions.map(function (t) {
