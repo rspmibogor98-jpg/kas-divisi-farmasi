@@ -282,11 +282,12 @@
       .month-inputs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem; margin-top: 0.5rem; }
 
       /* ---------- Arus Kas: saringan bulan & daftar bisa digulir ---------- */
-      .tx-scroll {
-        max-height: min(430px, 60vh); overflow-y: auto; overscroll-behavior: contain;
-        -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--border) transparent;
-      }
-      .tx-scroll-all { max-height: 300px; }
+      /* Tanpa gulir di dalam kotak: semua baris bulan itu tampil
+         penuh mengikuti gulir halaman, supaya tidak ada data yang
+         tersembunyi di bawah lipatan kotak (kasus Rachma 3 & 9 Des:
+         baris 3 Des ada, tapi di bawah area gulir kotak). */
+      .tx-scroll { max-height: none; overflow: visible; }
+      .tx-scroll-all { max-height: none; }
       .tx-scroll::-webkit-scrollbar { width: 6px; }
       .tx-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 9999px; }
       .tx-scroll::-webkit-scrollbar-track { background: transparent; }
@@ -1866,7 +1867,7 @@
               return '<button type="button" class="seg-btn' + (txMonth === m ? " active" : "") + '" data-tx-month="' + m + '" aria-pressed="' + (txMonth === m) + '">' + periodLabel(m) + "</button>";
             }).join("") + "</div></div>";
         }
-        h += '<p class="xs muted" style="margin-top:-0.5rem">Diurutkan dari tanggal uang diterima/dikeluarkan. Baris iuran menampilkan bulan yang dicakup pembayarannya. Gulir di dalam kotak tiap bulan untuk melihat data lainnya.</p>';
+        h += '<p class="xs muted" style="margin-top:-0.5rem">Diurutkan dari tanggal uang diterima/dikeluarkan. Baris iuran menampilkan bulan yang dicakup pembayarannya dan tanggal uang diterima. Semua data bulan terpilih tampil penuh.</p>';
         if (allRows.length === 0) {
           h += '<p class="card empty-note">Belum ada transaksi pada saringan ini.</p>';
         } else if (rows.length === 0) {
